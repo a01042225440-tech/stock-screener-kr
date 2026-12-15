@@ -1,0 +1,38 @@
+name: BB2 Backtest (볼린저 더블돌파 v2)
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'bb2/**'
+      - '.github/workflows/bb2_backtest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bb2-backtest
+  cancel-in-progress: true
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - name: 결과 브랜치 준비
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bb2/prep_data.sh
+      - name: 백테스트(2021~현재, 코스피·코스닥 전 종목)
+        env:
+          BB2_DATA: data
+        run: python bb2/backtest.py --out data/backtest
+      - name: 결과 올리기
+        if: always()
+        run: bash bb2/push_data.sh "bb2 backtest ${GITHUB_SHA::7}"

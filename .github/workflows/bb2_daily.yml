@@ -1,0 +1,51 @@
+name: BB2 Daily (장중 감시 + 장마감 보고)
+
+# GitHub 예약 실행은 몇 시간씩 늦게 시작될 때가 많아 여러 번 깔아 둔다.
+# 한 번에 하나만 돌고(대기 1개), 장마감 처리는 하루 한 번만 한다(state/close_done_날짜).
+on:
+  schedule:
+    - cron: '0 20 * * 0-4'    # 05:00 KST
+    - cron: '0 22 * * 0-4'    # 07:00 KST
+    - cron: '30 23 * * 0-4'   # 08:30 KST
+    - cron: '0 2 * * 1-5'     # 11:00 KST
+    - cron: '0 4 * * 1-5'     # 13:00 KST
+    - cron: '0 6 * * 1-5'     # 15:00 KST
+    - cron: '0 7 * * 1-5'     # 16:00 KST
+    - cron: '30 8 * * 1-5'    # 17:30 KST
+    - cron: '0 10 * * 1-5'    # 19:00 KST
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'auto(시각에 맞춰) / close(장마감 처리만) / monitor(장중 감시만)'
+        default: 'auto'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bb2-daily
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install numpy pandas requests
+      - name: 결과 브랜치 준비
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash bb2/prep_data.sh
+      - name: 실행
+        env:
+          BB2_DATA: data
+          RUN_BUDGET_MIN: '340'
+          MONITOR_SLEEP: '300'
+        run: python bb2/daily.py ${{ github.event.inputs.mode || 'auto' }}
+      - name: 결과 올리기
+        if: always()
+        run: bash bb2/push_data.sh "bb2 daily $(TZ=Asia/Seoul date +%Y-%m-%d_%H:%M)"
