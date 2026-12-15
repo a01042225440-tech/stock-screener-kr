@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: 'backtest(더블돌파) / research(다른 방식 검증)'
+        description: 'backtest(더블돌파) / research(다른 방식 검증) / research2(대형주·지수)'
         default: 'backtest'
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash bb2/prep_data.sh
       - name: 백테스트(2021~현재, 코스피·코스닥 전 종목)
-        if: ${{ github.event.inputs.what != 'research' }}
+        if: ${{ github.event.inputs.what != 'research' && github.event.inputs.what != 'research2' }}
         env:
           BB2_DATA: data
         run: python bb2/backtest.py --out data/backtest
@@ -43,6 +43,11 @@ jobs:
         env:
           BB2_DATA: data
         run: python bb2/research.py --out data/research
+      - name: 대형주·지수 방식 검증
+        if: ${{ github.event.inputs.what == 'research2' }}
+        env:
+          BB2_DATA: data
+        run: python bb2/research2.py --out data/research2
       - name: 결과 올리기
         if: always()
         run: bash bb2/push_data.sh "bb2 backtest ${GITHUB_SHA::7}"
