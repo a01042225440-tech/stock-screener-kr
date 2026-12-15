@@ -29,6 +29,9 @@ class Bars:
             self.a[code] = {k: df[k].values.astype(float) for k in ("open", "high", "low", "close")}
             self.a[code]["ma20"] = df["ma20"].values.astype(float) if "ma20" in df else df["close"].rolling(20).mean().values
             self.a[code]["ma120"] = df["ma120"].values.astype(float) if "ma120" in df else df["close"].rolling(120).mean().values
+            for k in ("ma5", "ma10", "ma60"):
+                if k in df:
+                    self.a[code][k] = df[k].values.astype(float)
             self.ix[code] = {d: i for i, d in enumerate(df.index)}
 
     def get(self, code, d):
@@ -36,8 +39,12 @@ class Bars:
         if i is None:
             return None
         a = self.a[code]
-        return dict(open=a["open"][i], high=a["high"][i], low=a["low"][i], close=a["close"][i],
-                    ma20=a["ma20"][i], ma120=a["ma120"][i])
+        out = dict(open=a["open"][i], high=a["high"][i], low=a["low"][i], close=a["close"][i],
+                   ma20=a["ma20"][i], ma120=a["ma120"][i])
+        for k in ("ma5", "ma10", "ma60"):
+            if k in a:
+                out[k] = a[k][i]
+        return out
 
 
 def _buy_px(p, c):
@@ -146,8 +153,12 @@ def simulate(bars: Bars, cands_by_date: dict, days: list, capital=1_000_000, slo
         p["held"] += 1
         p["last"] = b["close"]
         pl = p["plan"]
-        if pl.get("ma_exit") and b["ma20"] == b["ma20"] and b["close"] < b["ma20"]:
-            p["pending"] = "20일선 아래 마감 → 다음 날 시가 정리"
+        em = pl.get("exit_ma", "ma20")
+        mv_ = b.get(em, float("nan"))
+        if pl.get("ma_exit") and pl.get("exit_dir", "below") == "below" and mv_ == mv_ and b["close"] < mv_:
+            p["pending"] = f"{em[2:]}일선 아래 마감 → 다음 날 시가 정리"
+        elif pl.get("ma_exit") and pl.get("exit_dir") == "above" and mv_ == mv_ and b["close"] > mv_:
+            p["pending"] = f"{em[2:]}일선 위 마감(반등) → 다음 날 시가 매도"
         elif pl.get("max_hold") and p["held"] >= pl["max_hold"]:
             p["pending"] = f"보유 {pl['max_hold']}거래일 기한 → 다음 날 시가 정리"
         elif pl.get("weak_ma120") and p["hi"] < p["avg"] + 0.5 * p["risk"] and b["low"] <= b["ma120"]:

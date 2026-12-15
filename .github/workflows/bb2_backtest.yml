@@ -7,12 +7,16 @@ on:
       - 'bb2/**'
       - '.github/workflows/bb2_backtest.yml'
   workflow_dispatch:
+    inputs:
+      what:
+        description: 'backtest(더블돌파) / research(다른 방식 검증)'
+        default: 'backtest'
 
 permissions:
   contents: write
 
 concurrency:
-  group: bb2-backtest
+  group: bb2-backtest-${{ github.event.inputs.what || 'backtest' }}
   cancel-in-progress: true
 
 jobs:
@@ -30,9 +34,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash bb2/prep_data.sh
       - name: 백테스트(2021~현재, 코스피·코스닥 전 종목)
+        if: ${{ github.event.inputs.what != 'research' }}
         env:
           BB2_DATA: data
         run: python bb2/backtest.py --out data/backtest
+      - name: 다른 매매 방식 검증
+        if: ${{ github.event.inputs.what == 'research' }}
+        env:
+          BB2_DATA: data
+        run: python bb2/research.py --out data/research
       - name: 결과 올리기
         if: always()
         run: bash bb2/push_data.sh "bb2 backtest ${GITHUB_SHA::7}"
