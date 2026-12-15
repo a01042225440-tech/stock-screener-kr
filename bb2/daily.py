@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from common import (BASE, KST, _get, add_indicators, ew_index, fetch_many, get_quote, get_today_ohlc,  # noqa: E402
+from common import (BASE, KST, _get, add_indicators, ew_index, fetch_daily, fetch_many, get_quote, get_today_ohlc,  # noqa: E402
                     get_universe, jdump, jload, now_kst)
 from engine import COST, Bars, _buy_px, _sell_net, simulate, stats  # noqa: E402
 from rules import V2, filter_raw, plans_from_raw, raw_breakouts  # noqa: E402
@@ -257,12 +257,15 @@ def close_mode(args):
         published[today.strftime("%Y-%m-%d")] = orders
         jdump(dict(sorted(published.items())), P("daily", "published.json"))
 
+    isig = index_signals(today, args.synthetic, idx)
     rtext = report_text(today, plan_for, reg_today, n_raw, len(sig), orders, skipped, holds, res, st, eq, psrc, p)
+    rl = rtext.split("\n")
+    rtext = "\n".join(rl[:-2] + index_text(isig, plan_for) + rl[-2:])
     latest = dict(date=today, plan_for=plan_for, made_at=now_kst().strftime("%Y-%m-%d %H:%M"), params=p,
                   params_source=psrc, regime=reg_today, raw_signals=n_raw, passed=len(sig), orders=orders,
                   skipped=skipped, holdings=holds, cash=res["cash"], equity=eq, stats=st,
                   today_fills=[f for f in res["fills"] if f["date"] == today], disclaimer=DISCLAIMER,
-                  report_text=rtext, synthetic=bool(args.synthetic))
+                  report_text=rtext, index_signals=isig, synthetic=bool(args.synthetic))
     jdump(latest, P("daily", "latest.json"))
     jdump(latest, P("daily", "history", today.strftime("%Y%m%d") + ".json"))
     jdump(dict(closed=[{k: v for k, v in t.items() if k != "plan"} | dict(plan_stop=t["plan"]["stop"], plan_t1=t["plan"]["t1"],
@@ -320,6 +323,82 @@ def report_text(today, plan_for, reg, n_raw, n_sig, orders, skipped, holds, res,
     L.append(f"규칙 값: {psrc}")
     L += ["", DISCLAIMER]
     return "\n".join(L)
+
+
+# ─────────────────────────── 지수 ETF 120일선 신호(모의) ───────────────────────────
+IDX_ETFS = [("069500", "KODEX 200", "KOSPI", "코스피"), ("229200", "KODEX 코스닥150", "KOSDAQ", "코스닥")]
+IDX_MA = 120
+ETF_COST = dict(comm=0.00015, tax=0.0, slip=0.0005, stop_slip=0.0)   # ETF 매도는 거래세 없음
+
+
+def index_signals(today, synthetic=False, ew=None):
+    """지수 종가가 120일선 위면 다음 거래일 시가에 ETF 보유, 아래면 시가에 팔고 현금.
+    모의 장부는 ETF마다 100만원, PAPER_START부터 같은 규칙으로 다시 계산."""
+    out = []
+    start = (today - pd.Timedelta(days=400)).strftime("%Y%m%d")
+    for code, name, sym, iname in IDX_ETFS:
+        try:
+            if synthetic:
+                ix = ew * 10
+                etf = pd.DataFrame(dict(open=ew.shift(1).bfill() * 100, close=ew * 100))
+            else:
+                ix = fetch_daily(sym, start, today.strftime("%Y%m%d"))["close"]
+                etf = fetch_daily(code, start, today.strftime("%Y%m%d"))
+            ix = ix[ix.index <= today]
+            etf = etf[etf.index <= today]
+            ma = ix.rolling(IDX_MA).mean()
+            sig = (ix > ma)
+            days = [d for d in etf.index if d >= PAPER_START]
+            cash, qty, cost, legs = float(CAPITAL), 0, 0.0, []
+            for d in days:
+                prev = sig[sig.index < d]
+                want = bool(prev.iloc[-1]) if len(prev) else False
+                o = float(etf.loc[d, "open"])
+                if want and qty == 0 and o > 0:
+                    qty = int(cash // _buy_px(o, ETF_COST))
+                    cost = _buy_px(o, ETF_COST) * qty
+                    cash -= cost
+                    legs.append(dict(date=d, side="매수", px=o, qty=qty))
+                elif not want and qty > 0:
+                    cash += _sell_net(o, ETF_COST) * qty
+                    legs.append(dict(date=d, side="매도", px=o, qty=qty))
+                    qty, cost = 0, 0.0
+            cl = float(etf["close"].iloc[-1])
+            eq = cash + qty * cl
+            hold_next = bool(sig.iloc[-1])
+            if hold_next and qty == 0:
+                act = f"매수: 장 시작 시가에 약 {int(cash // _buy_px(cl, ETF_COST))}주 (현금 {won(cash)}원 기준)"
+            elif not hold_next and qty > 0:
+                act = f"매도: 장 시작 시가에 {qty}주 전부"
+            elif hold_next:
+                act = f"유지: {qty}주 계속 보유"
+            else:
+                act = "유지: 현금 그대로"
+            out.append(dict(code=code, name=name, index=iname, index_close=round(float(ix.iloc[-1]), 2),
+                            ma120=round(float(ma.iloc[-1]), 2), gap_pct=round((float(ix.iloc[-1]) / float(ma.iloc[-1]) - 1) * 100, 2),
+                            signal="보유" if hold_next else "현금", action=act, etf_close=cl, qty=qty,
+                            avg=round(cost / qty) if qty else None, cash=round(cash), equity=round(eq),
+                            ret_pct=round((eq / CAPITAL - 1) * 100, 2),
+                            today_legs=[l for l in legs if l["date"] == today]))
+        except Exception as e:  # 지수 신호 실패가 종목 보고를 막지 않게
+            log("지수 신호 실패", code, e)
+            out.append(dict(code=code, name=name, index=iname, error=str(e)[:200]))
+    return out
+
+
+def index_text(sigs, plan_for):
+    L = ["", f"[지수 ETF 120일선 신호 · {md(plan_for)} 할 일] (ETF마다 모의 100만원)"]
+    for s in sigs:
+        if s.get("error"):
+            L.append(f"- {s['name']}: 오늘 시세를 못 받아 신호 없음")
+            continue
+        L.append(f"- {s['name']}({s['code']}): {s['index']} {s['index_close']:,} / 120일선 {s['ma120']:,} ({s['gap_pct']:+.1f}%) → {s['signal']}")
+        L.append(f"  {s['action']}")
+        for l in s["today_legs"]:
+            L.append(f"  오늘 체결(규칙 기준): {l['side']} {won(l['px'])}원 × {l['qty']}주")
+        L.append(f"  모의 평가 {won(s['equity'])}원({s['ret_pct']:+.1f}%)" + (f", 보유 {s['qty']}주 평균 {won(s['avg'])}원" if s["qty"] else ""))
+    L.append("  규칙: 지수 종가가 120일선 위면 다음 날 시가에 보유, 아래면 시가에 전부 팔고 현금. 손절·목표가 없음.")
+    return L
 
 
 # ─────────────────────────── 장중 감시 ───────────────────────────
