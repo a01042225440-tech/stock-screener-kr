@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: bb2-daily
@@ -49,3 +50,15 @@ jobs:
       - name: 결과 올리기
         if: always()
         run: bash bb2/push_data.sh "bb2 daily $(TZ=Asia/Seoul date +%Y-%m-%d_%H:%M)"
+      - name: 다음 실행 이어 걸기(예약 실행이 빠져도 끊기지 않게)
+        if: ${{ always() && (github.event.inputs.mode || 'auto') == 'auto' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/bb2_daily.yml/runs?status=queued&per_page=5" --jq '.total_count' || echo 0)
+          p=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/bb2_daily.yml/runs?status=pending&per_page=5" --jq '.total_count' || echo 0)
+          if [ "${n:-0}" = "0" ] && [ "${p:-0}" = "0" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/workflows/bb2_daily.yml/dispatches" -f ref=master -f 'inputs[mode]=auto' && echo "다음 실행 걸어 둠"
+          else
+            echo "이미 대기 중인 실행 있음"
+          fi

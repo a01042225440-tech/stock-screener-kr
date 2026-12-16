@@ -515,28 +515,55 @@ def monitor_mode(args, until):
     publish(f"bb2 live end {now_kst().strftime('%m%d %H:%M')}")
 
 
+def _wait_window(until, done):
+    """할 일이 있는 시각까지 기다린다. 평일 08:40~15:36(장중 감시) 또는 15:45 이후 장마감 처리 전.
+    휴장으로 표시된 날은 건너뛴다. 예산 안에 창이 안 오면 False(다음 실행이 이어서 기다림)."""
+    while True:
+        now = now_kst()
+        wd = now.weekday() < 5
+        hol = os.path.exists(P("state", "holiday_" + now.strftime("%Y%m%d")))
+        if wd and not hol:
+            if now.replace(hour=8, minute=40, second=0) <= now < now.replace(hour=15, minute=36, second=0):
+                return True
+            if now >= now.replace(hour=15, minute=36, second=0) and not os.path.exists(done(now)):
+                return True
+        left = until - time.time()
+        if left < 900:
+            return False
+        time.sleep(min(600, left - 600))
+
+
 def auto_mode(args):
     start = time.time()
     until = start + 60 * float(os.environ.get("RUN_BUDGET_MIN", "340"))
-    now = now_kst()
-    if now.weekday() >= 5:
-        log("주말")
+    done = lambda t: P("state", "close_done_" + t.strftime("%Y%m%d"))  # noqa: E731
+    if not _wait_window(until, done):
+        log("예산 안에 할 일 시각이 오지 않음 → 다음 실행으로 넘김")
         return
-    done = P("state", "close_done_" + now.strftime("%Y%m%d"))
+    now = now_kst()
     if now < now.replace(hour=15, minute=36, second=0):
         if monitor_mode(args, until) == "holiday":
+            hp = P("state", "holiday_" + now.strftime("%Y%m%d"))
+            os.makedirs(os.path.dirname(hp), exist_ok=True)
+            open(hp, "w").write(now.isoformat())
+            publish("bb2 holiday " + now.strftime("%Y-%m-%d"))
             return
     # 장마감 처리: 15:45 이후
     while now_kst() < now_kst().replace(hour=15, minute=45, second=0) and time.time() < until - 900:
         time.sleep(30)
-    if now_kst() < now_kst().replace(hour=15, minute=45, second=0) or os.path.exists(done):
-        log("장마감 처리는 다음 실행에서" if not os.path.exists(done) else "오늘 장마감 처리 이미 끝남")
+    now = now_kst()
+    if now < now.replace(hour=15, minute=45, second=0) or os.path.exists(done(now)):
+        log("장마감 처리는 다음 실행에서" if not os.path.exists(done(now)) else "오늘 장마감 처리 이미 끝남")
         return
     ok = close_mode(args)
     if ok:
-        os.makedirs(os.path.dirname(done), exist_ok=True)
-        open(done, "w").write(now_kst().isoformat())
-    publish(f"bb2 close {now_kst().strftime('%Y-%m-%d')}" if ok else "bb2 holiday check")
+        os.makedirs(os.path.dirname(done(now)), exist_ok=True)
+        open(done(now), "w").write(now_kst().isoformat())
+    else:
+        hp = P("state", "holiday_" + now.strftime("%Y%m%d"))
+        os.makedirs(os.path.dirname(hp), exist_ok=True)
+        open(hp, "w").write(now.isoformat())
+    publish(f"bb2 close {now.strftime('%Y-%m-%d')}" if ok else "bb2 holiday check")
 
 
 def main():
